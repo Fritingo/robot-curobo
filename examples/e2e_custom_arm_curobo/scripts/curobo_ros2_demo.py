@@ -17,10 +17,11 @@ from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from control_msgs.action import FollowJointTrajectory
-from geometry_msgs.msg import Point
-from moveit_msgs.msg import RobotState
+from geometry_msgs.msg import Point, Pose as RosPose
+from moveit_msgs.msg import CollisionObject, PlanningScene, RobotState
 from moveit_msgs.srv import GetStateValidity
 from sensor_msgs.msg import JointState as RosJointState
+from shape_msgs.msg import SolidPrimitive
 from tf2_ros import Buffer, TransformListener
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 from visualization_msgs.msg import Marker, MarkerArray
@@ -60,6 +61,7 @@ class CuroboRos2Demo(Node):
             reliability=ReliabilityPolicy.RELIABLE,
         )
         self.marker_pub = self.create_publisher(MarkerArray, "/e2e/target_markers", marker_qos)
+        self.scene_pub = self.create_publisher(PlanningScene, "/planning_scene", 10)
         self.traj_pub = self.create_publisher(JointTrajectory, "/curobo/joint_trajectory", 10)
         self.js_sub = self.create_subscription(
             RosJointState, "/joint_states", self._on_joint_state, 10
@@ -162,6 +164,28 @@ class CuroboRos2Demo(Node):
 
         self.marker_pub.publish(arr)
 
+        co = CollisionObject()
+        co.header.frame_id = frame_id
+        co.id = obs["name"]
+        prim = SolidPrimitive()
+        prim.type = SolidPrimitive.BOX
+        prim.dimensions = [float(v) for v in obs["size"]]
+        pose = RosPose()
+        pose.position.x = float(obs["position"][0])
+        pose.position.y = float(obs["position"][1])
+        pose.position.z = float(obs["position"][2])
+        pose.orientation.w = 1.0
+        co.primitives.append(prim)
+        co.primitive_poses.append(pose)
+        co.operation = CollisionObject.ADD
+
+        ps = PlanningScene()
+        ps.is_diff = True
+        ps.world.collision_objects.append(co)
+        for _ in range(5):
+            self.scene_pub.publish(ps)
+            time.sleep(0.1)
+
     def _check_moveit_validity(self, joint_names: list[str], q: list[float]) -> bool | None:
         if not self.validity_client.service_is_ready():
             return None
@@ -217,12 +241,14 @@ class CuroboRos2Demo(Node):
                 return metrics
 
         Path(PHASE_MARKER_FILE).write_text("home\n", encoding="utf-8")
-        current_q = [0.0, -0.5, 1.0, 0.0, 0.5, 0.0]
+        time.sleep(0.6)
+        current_q = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         if self.latest_js is not None and len(self.latest_js.position) >= 6:
             current_q = [float(v) for v in self.latest_js.position[:6]]
 
         all_ee_pts: list[list[float]] = []
-        for tgt in self.scenario["targets"]:
+        target2_traj: list[list[float]] = []
+        for idx, tgt in enumerate(self.scenario["targets"]):
             t0 = time.monotonic()
             start_state = JointState.from_position(
                 device_cfg.to_device([current_q]), joint_names=joint_names
@@ -266,6 +292,8 @@ class CuroboRos2Demo(Node):
                         except Exception:
                             pass
                     traj_pts = pos_tensor.tolist()
+                    if idx == 1:
+                        target2_traj = list(traj_pts)
                     for q in traj_pts[::3]:
                         qs = JointState.from_position(device_cfg.to_device([q]), joint_names=joint_names)
                         ko = self.planner.ik_solver.kinematics.compute_kinematics(qs)
@@ -274,7 +302,9 @@ class CuroboRos2Demo(Node):
                     self._dispatch_trajectory(joint_names, traj_pts, dt=dt)
                     current_q = traj_pts[-1]
 
+            time.sleep(0.5)
             Path(PHASE_MARKER_FILE).write_text(f"{tgt['phase']}\n", encoding="utf-8")
+            time.sleep(0.6)
             ee_actual = None
             try:
                 tf = self.tf_buffer.lookup_transform("base_link", "ee_link", rclpy.time.Time())
@@ -290,6 +320,18 @@ class CuroboRos2Demo(Node):
                 "ee_actual_tf": ee_actual,
             }
 
+        # Return to home pose at end of closed-loop cycle
+        home_start = JointState.from_position(device_cfg.to_device([current_q]), joint_names=joint_names)
+        home_q = JointState.from_position(device_cfg.to_device([[0.0] * 6]), joint_names=joint_names)
+        home_ee = self.planner.ik_solver.kinematics.compute_kinematics(home_q).tool_poses.get_link_pose("ee_link")
+        home_res = self.planner.plan_pose(GoalToolPose.from_poses({"ee_link": home_ee}), home_start)
+        if bool(home_res is not None and home_res.success.item()):
+            home_js = home_res.get_interpolated_plan() if hasattr(home_res, "get_interpolated_plan") else None
+            if home_js is not None:
+                home_pts = home_js.position.reshape(-1, len(joint_names)).detach().cpu().tolist()
+                if home_pts:
+                    self._dispatch_trajectory(joint_names, home_pts, dt=0.02)
+
         self.publish_markers(all_ee_pts)
 
         # Naive linear (21 samples Target1_Red -> Target2_Green) vs cuRobo collision check
@@ -302,9 +344,15 @@ class CuroboRos2Demo(Node):
             valid = self._check_moveit_validity(joint_names, q_interp)
             if valid is False:
                 naive_moveit_collisions += 1
+        curobo_invalid = 0
+        for q_pt in target2_traj:
+            if self._check_moveit_validity(joint_names, q_pt) is False:
+                curobo_invalid += 1
         metrics["naive_vs_curobo"] = {
-            "naive_samples": 21,
-            "naive_moveit_collisions": naive_moveit_collisions,
+            "naive_linear_samples": 21,
+            "naive_linear_invalid_states": naive_moveit_collisions,
+            "curobo_waypoints_checked": len(target2_traj),
+            "curobo_invalid_states": curobo_invalid,
             "curobo_target2_success": metrics["phases"].get("Target2_Green", {}).get("success", False),
         }
         return metrics
