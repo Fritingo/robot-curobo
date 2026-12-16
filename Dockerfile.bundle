@@ -1,0 +1,8 @@
+FROM busybox:1.38-musl
+LABEL org.opencontainers.image.title="robot-curobo bundle" \
+      org.opencontainers.image.description="Air-gapped offline bundle for Fritingo/robot-curobo v1.0.0 (rootless Podman cuRobo v2 + ROS 2 Jazzy + Isaac Sim 6.2)" \
+      org.opencontainers.image.source="https://github.com/Fritingo/robot-curobo"
+WORKDIR /opt/bundle
+COPY dist/robot-curobo-v1-bundle.zip /opt/bundle/robot-curobo-v1-bundle.zip
+COPY dist/SHA256SUMS /opt/bundle/SHA256SUMS
+CMD ["ls", "-lh", "/opt/bundle"]
