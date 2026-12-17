@@ -62,8 +62,8 @@ SCENARIO_YAML = Path(
 TEX_DIR = ROBOT_INFRA_E2E / "textures"
 URDF_RESOLVED = "/tmp/custom_arm_curobo_isaac.urdf"
 USD_OUT = "/tmp/e2e_custom_arm_curobo.usd"
-PHASE_MARKER_FILE = "/tmp/curobo_e2e_phase_marker.txt"
-RECORD_STATE_FILE = "/tmp/curobo_e2e_record_state.txt"
+PHASE_MARKER_FILE = "/tmp/curobo_e2e/phase_marker.txt"
+RECORD_STATE_FILE = "/tmp/curobo_e2e/record_state.txt"
 ASSETS_DIR = BASE_DIR.parent.parent / "doc" / "assets" / "e2e-curobo"
 MP4_OUT = ASSETS_DIR / "e2e_curobo_arm.mp4"
 
@@ -399,6 +399,7 @@ class AsyncVideoRecorder:
 
 
 def main() -> None:
+    os.makedirs("/tmp/curobo_e2e", exist_ok=True)
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
     for f in (PHASE_MARKER_FILE, RECORD_STATE_FILE):
         if os.path.exists(f):

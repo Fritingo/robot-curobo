@@ -8,11 +8,14 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 import time
 import yaml
 
 import rclpy
 from rclpy.action import ActionClient
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
@@ -36,8 +39,8 @@ DEFAULT_E2E_DIR = os.environ.get(
 DEFAULT_SCENARIO = os.environ.get(
     "E2E_SCENARIO_YAML", f"{DEFAULT_E2E_DIR}/spec/scenario_targets.yaml"
 )
-PHASE_MARKER_FILE = "/tmp/curobo_e2e_phase_marker.txt"
-RECORD_STATE_FILE = "/tmp/curobo_e2e_record_state.txt"
+PHASE_MARKER_FILE = "/tmp/curobo_e2e/phase_marker.txt"
+RECORD_STATE_FILE = "/tmp/curobo_e2e/record_state.txt"
 METRICS_OUT = "/tmp/curobo_e2e/curobo_metrics.json"
 PROBE_OUT = "/tmp/curobo_e2e/curobo_advanced_probe.json"
 
@@ -54,6 +57,8 @@ class CuroboRos2Demo(Node):
         )
         self.mode = mode
         self.scenario = scenario
+        self.cb_group = ReentrantCallbackGroup()
+        self.joint_lock = threading.Lock()
         self.latest_js: RosJointState | None = None
 
         marker_qos = QoSProfile(
@@ -66,12 +71,14 @@ class CuroboRos2Demo(Node):
         self.cmd_pub = self.create_publisher(RosJointState, "/joint_command", 10)
         self.traj_pub = self.create_publisher(JointTrajectory, "/curobo/joint_trajectory", 10)
         self.js_sub = self.create_subscription(
-            RosJointState, "/joint_states", self._on_joint_state, 10
+            RosJointState, "/joint_states", self._on_joint_state, 10, callback_group=self.cb_group
         )
         self.traj_client = ActionClient(
-            self, FollowJointTrajectory, "/arm_controller/follow_joint_trajectory"
+            self, FollowJointTrajectory, "/arm_controller/follow_joint_trajectory", callback_group=self.cb_group
         )
-        self.validity_client = self.create_client(GetStateValidity, "/check_state_validity")
+        self.validity_client = self.create_client(
+            GetStateValidity, "/check_state_validity", callback_group=self.cb_group
+        )
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
 
@@ -93,14 +100,22 @@ class CuroboRos2Demo(Node):
         self.planner.warmup(enable_graph=True)
 
     def _on_joint_state(self, msg: RosJointState) -> None:
-        self.latest_js = msg
+        with self.joint_lock:
+            self.latest_js = msg
+
+    def _get_latest_q(self, n: int = 6) -> list[float] | None:
+        with self.joint_lock:
+            if self.latest_js is not None and len(self.latest_js.position) >= n:
+                return [float(v) for v in self.latest_js.position[:n]]
+        return None
 
     def wait_for_closed_loop_ready(self, timeout_s: float = 30.0) -> bool:
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
-            rclpy.spin_once(self, timeout_sec=0.1)
-            if self.latest_js is not None and self.traj_client.server_is_ready():
-                return True
+            if self._get_latest_q() is not None and self.get_clock().now().nanoseconds > 0:
+                if self.validity_client.wait_for_service(timeout_sec=0.5):
+                    return True
+            time.sleep(0.1)
         return False
 
     def publish_markers(self, ee_points: list[list[float]]) -> None:
@@ -197,10 +212,16 @@ class CuroboRos2Demo(Node):
         rs.joint_state.name = joint_names
         rs.joint_state.position = [float(v) for v in q]
         req.robot_state = rs
-        fut = self.validity_client.call_async(req)
-        rclpy.spin_until_future_complete(self, fut, timeout_sec=2.0)
-        if fut.done() and fut.result() is not None:
-            return bool(fut.result().valid)
+        done = threading.Event()
+        holder: dict[str, object] = {}
+
+        def _cb(fut) -> None:
+            holder["resp"] = fut.result()
+            done.set()
+
+        self.validity_client.call_async(req).add_done_callback(_cb)
+        if done.wait(timeout=2.0) and holder.get("resp") is not None:
+            return bool(holder["resp"].valid)
         return None
 
     def _dispatch_trajectory(
@@ -226,10 +247,9 @@ class CuroboRos2Demo(Node):
         if n_pts == 0:
             return False
         raw_dur = max(0.5, n_pts * dt)
-        sim_dur = max(1.8, raw_dur * 2.0)
+        sim_dur = max(2.2, raw_dur * 2.5)
         t_start = self.get_clock().now().nanoseconds * 1e-9
         while True:
-            rclpy.spin_once(self, timeout_sec=0.01)
             t_now = self.get_clock().now().nanoseconds * 1e-9
             elapsed = max(0.0, t_now - t_start)
             alpha = min(1.0, elapsed / sim_dur)
@@ -253,15 +273,14 @@ class CuroboRos2Demo(Node):
         # Wait for /joint_states convergence (max |q_actual - q_goal| < 0.015 rad)
         q_goal = points[-1]
         settle_t0 = self.get_clock().now().nanoseconds * 1e-9
-        while (self.get_clock().now().nanoseconds * 1e-9 - settle_t0) < 2.0:
-            rclpy.spin_once(self, timeout_sec=0.01)
+        while (self.get_clock().now().nanoseconds * 1e-9 - settle_t0) < 4.0:
             js_msg = RosJointState()
             js_msg.header.stamp = self.get_clock().now().to_msg()
             js_msg.name = joint_names
             js_msg.position = [float(v) for v in q_goal]
             self.cmd_pub.publish(js_msg)
-            if self.latest_js is not None and len(self.latest_js.position) >= len(joint_names):
-                q_act = [float(v) for v in self.latest_js.position[: len(joint_names)]]
+            q_act = self._get_latest_q(len(joint_names))
+            if q_act is not None:
                 if max(abs(a - b) for a, b in zip(q_act, q_goal)) < 0.015:
                     break
             time.sleep(0.015)
@@ -282,9 +301,7 @@ class CuroboRos2Demo(Node):
         Path(PHASE_MARKER_FILE).write_text("home\n", encoding="utf-8")
         Path(RECORD_STATE_FILE).write_text("recording\n", encoding="utf-8")
         time.sleep(0.6)
-        current_q = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-        if self.latest_js is not None and len(self.latest_js.position) >= 6:
-            current_q = [float(v) for v in self.latest_js.position[:6]]
+        current_q = self._get_latest_q(6) or [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
         all_ee_pts: list[list[float]] = []
         target2_traj: list[list[float]] = []
@@ -345,11 +362,7 @@ class CuroboRos2Demo(Node):
             time.sleep(0.5)
             Path(PHASE_MARKER_FILE).write_text(f"{tgt['phase']}\n", encoding="utf-8")
             time.sleep(0.6)
-            q_actual = (
-                [float(v) for v in self.latest_js.position[: len(joint_names)]]
-                if self.latest_js is not None and len(self.latest_js.position) >= len(joint_names)
-                else current_q
-            )
+            q_actual = self._get_latest_q(len(joint_names)) or current_q
             max_q_err = round(max(abs(a - b) for a, b in zip(q_actual, current_q)), 5)
             ee_actual = None
             ee_err_cm = None
@@ -491,6 +504,10 @@ def main() -> int:
         print(json.dumps({"advanced_probe": probe}, indent=2))
     rclpy.init()
     node = CuroboRos2Demo(args.robot_cfg, scenario, args.mode)
+    executor = MultiThreadedExecutor(num_threads=4)
+    executor.add_node(node)
+    spin_thread = threading.Thread(target=executor.spin, daemon=True)
+    spin_thread.start()
     try:
         metrics = node.run_demo()
         Path(METRICS_OUT).parent.mkdir(parents=True, exist_ok=True)
@@ -499,6 +516,7 @@ def main() -> int:
         ok = all(p.get("success", False) for p in metrics.get("phases", {}).values())
         return 0 if ok else 1
     finally:
+        executor.shutdown()
         node.destroy_node()
         rclpy.shutdown()
 
