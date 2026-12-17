@@ -92,3 +92,12 @@
 1. **動態場景障礙物熱更新**：目前以靜態 SSOT `CentralPillar` 為主，下一步將 `curobo.perception.Mapper`（傳入 `extent_meters_xyz`）接入 Isaac Sim RTX 深度相機，實現即時 GPU ESDF 避障。
 2. **ROS 2 型別化介面**：`curobo_planner_server.py` 目前使用 `std_msgs/String` JSON 傳輸，下一步可升級為自訂 ROS 2 Action / Service 以支援搶佔與取消。
 3. **氣隙預熱映像**：將已編譯的 Warp 1.20.1 PTX 快取直接打包進 `localhost/robot-curobo:v2-jazzy` 或獨立 OCI tarball，進一步壓低冷啟動時間。
+
+---
+
+## 6. `robot-infra` v2.1.0 架構同步修正
+
+1. **Multi-Arch `mig-podman` 與 `entrypoint_curobo.sh`**：`mig-podman` 自動偵測 multi-arch `LIB_DIR` 與 `XAUTHORITY`；`docker/entrypoint_curobo.sh` 亦同步改為透過 `dpkg-architecture -qDEB_HOST_MULTIARCH`（fallback `uname -m`）動態設定 `TRITON_LIBCUDA_PATH` 與 `LD_LIBRARY_PATH`，不再硬編碼 `x86_64-linux-gnu`。
+2. **Isaac Sim 6.2 可寫路徑覆寫**：支援 `ISAAC_CACHE_ROOT`、`ISAAC_KIT_PORTABLE_ROOT` 與 `ISAAC_XDG_ROOT` 環境變數覆寫，確保唯讀 `:ro` PVC 下可獨立導向可寫快取。
+3. **FastDDS SHM 與 Podman 邊界規範**：`ROS_FASTDDS_PROFILE=shm` 僅適用於 **outer 同 Pod** ROS 2 節點間的高頻傳輸；**outer ↔ inner `mig-podman` 跨容器通訊必須維持 `/etc/ros/fastdds-localhost.xml`（`127.0.0.1` UDPv4-only，停用 SHM）**。
+4. **`mountTun: false` 下的 `docker compose` 網路**：在預設 `mountTun: false`（無 `/dev/net/tun`）環境中，rootless `docker compose` 應使用 `network_mode: host`；僅在明確需要 bridge 網路時才將 `mountTun` 設為 `true`。

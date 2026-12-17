@@ -10,7 +10,16 @@ fi
 
 # Refresh linker cache for mig-podman bind-mounted libcuda.so.1 so Triton/torch._dynamo finds it
 ldconfig 2>/dev/null || true
-export TRITON_LIBCUDA_PATH="${TRITON_LIBCUDA_PATH:-/usr/lib/x86_64-linux-gnu}"
-export LD_LIBRARY_PATH="/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+MULTIARCH_LIB_DIR=""
+if command -v dpkg-architecture >/dev/null 2>&1; then
+  MULTIARCH_LIB_DIR="/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)"
+else
+  case "$(uname -m)" in
+    aarch64|arm64) MULTIARCH_LIB_DIR="/usr/lib/aarch64-linux-gnu" ;;
+    *)             MULTIARCH_LIB_DIR="/usr/lib/x86_64-linux-gnu" ;;
+  esac
+fi
+export TRITON_LIBCUDA_PATH="${TRITON_LIBCUDA_PATH:-${MULTIARCH_LIB_DIR}}"
+export LD_LIBRARY_PATH="${MULTIARCH_LIB_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 
 exec "$@"

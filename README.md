@@ -3,7 +3,7 @@
 NVIDIA cuRobo v2 GPU-accelerated motion planning inside **rootless Podman (`mig-podman`)** for `Fritingo/robot-infra` minimal Pods, with ROS 2 Jazzy FastDDS `127.0.0.1` UDPv4-only bridging and Isaac Sim 6.2 SSOT integration.
 
 ## Structure
-- `plugins/robot-curobo/` — Antigravity plugin (`robot-curobo` v1.0.0), rules (`rules/AGENTS.md`), and `curobo-podman-motion` skill.
+- `plugins/robot-curobo/` — Antigravity plugin (`robot-curobo` v1.1.0), rules (`rules/AGENTS.md`), and `curobo-podman-motion` skill.
 - `install.sh` — Install skill to Antigravity, Claude, Codex, or merge into `robot-skill`.
 - `scripts/merge_into_robot_skill.sh` — Idempotent merge into `robot-skill/plugins/robot-infra/skills/`.
 - `tests/test_curobo_skill.py` — Stdlib `unittest` suite.
