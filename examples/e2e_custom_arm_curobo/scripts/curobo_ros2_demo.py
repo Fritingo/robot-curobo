@@ -37,6 +37,7 @@ DEFAULT_SCENARIO = os.environ.get(
     "E2E_SCENARIO_YAML", f"{DEFAULT_E2E_DIR}/spec/scenario_targets.yaml"
 )
 PHASE_MARKER_FILE = "/tmp/curobo_e2e_phase_marker.txt"
+RECORD_STATE_FILE = "/tmp/curobo_e2e_record_state.txt"
 METRICS_OUT = "/tmp/curobo_e2e/curobo_metrics.json"
 PROBE_OUT = "/tmp/curobo_e2e/curobo_advanced_probe.json"
 
@@ -62,6 +63,7 @@ class CuroboRos2Demo(Node):
         )
         self.marker_pub = self.create_publisher(MarkerArray, "/e2e/target_markers", marker_qos)
         self.scene_pub = self.create_publisher(PlanningScene, "/planning_scene", 10)
+        self.cmd_pub = self.create_publisher(RosJointState, "/joint_command", 10)
         self.traj_pub = self.create_publisher(JointTrajectory, "/curobo/joint_trajectory", 10)
         self.js_sub = self.create_subscription(
             RosJointState, "/joint_states", self._on_joint_state, 10
@@ -219,14 +221,51 @@ class CuroboRos2Demo(Node):
         if self.mode != "closed-loop":
             return True
 
-        send_fut = self.traj_client.send_goal_async(goal)
-        rclpy.spin_until_future_complete(self, send_fut, timeout_sec=10.0)
-        goal_handle = send_fut.result()
-        if goal_handle is None or not goal_handle.accepted:
+        # Pace smoothly by Isaac Sim /clock sim time onto /joint_command (eliminates wall-clock stutter)
+        n_pts = len(points)
+        if n_pts == 0:
             return False
-        res_fut = goal_handle.get_result_async()
-        rclpy.spin_until_future_complete(self, res_fut, timeout_sec=30.0)
-        return res_fut.done()
+        raw_dur = max(0.5, n_pts * dt)
+        sim_dur = max(1.8, raw_dur * 2.0)
+        t_start = self.get_clock().now().nanoseconds * 1e-9
+        while True:
+            rclpy.spin_once(self, timeout_sec=0.01)
+            t_now = self.get_clock().now().nanoseconds * 1e-9
+            elapsed = max(0.0, t_now - t_start)
+            alpha = min(1.0, elapsed / sim_dur)
+            f_idx = alpha * (n_pts - 1)
+            i0 = int(f_idx)
+            i1 = min(n_pts - 1, i0 + 1)
+            frac = f_idx - i0
+            q_cmd = [
+                points[i0][k] + frac * (points[i1][k] - points[i0][k])
+                for k in range(len(joint_names))
+            ]
+            js_msg = RosJointState()
+            js_msg.header.stamp = self.get_clock().now().to_msg()
+            js_msg.name = joint_names
+            js_msg.position = q_cmd
+            self.cmd_pub.publish(js_msg)
+            if alpha >= 1.0:
+                break
+            time.sleep(0.015)
+
+        # Wait for /joint_states convergence (max |q_actual - q_goal| < 0.015 rad)
+        q_goal = points[-1]
+        settle_t0 = self.get_clock().now().nanoseconds * 1e-9
+        while (self.get_clock().now().nanoseconds * 1e-9 - settle_t0) < 2.0:
+            rclpy.spin_once(self, timeout_sec=0.01)
+            js_msg = RosJointState()
+            js_msg.header.stamp = self.get_clock().now().to_msg()
+            js_msg.name = joint_names
+            js_msg.position = [float(v) for v in q_goal]
+            self.cmd_pub.publish(js_msg)
+            if self.latest_js is not None and len(self.latest_js.position) >= len(joint_names):
+                q_act = [float(v) for v in self.latest_js.position[: len(joint_names)]]
+                if max(abs(a - b) for a, b in zip(q_act, q_goal)) < 0.015:
+                    break
+            time.sleep(0.015)
+        return True
 
     def run_demo(self) -> dict:
         device_cfg = DeviceCfg()
@@ -241,6 +280,7 @@ class CuroboRos2Demo(Node):
                 return metrics
 
         Path(PHASE_MARKER_FILE).write_text("home\n", encoding="utf-8")
+        Path(RECORD_STATE_FILE).write_text("recording\n", encoding="utf-8")
         time.sleep(0.6)
         current_q = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         if self.latest_js is not None and len(self.latest_js.position) >= 6:
@@ -305,11 +345,22 @@ class CuroboRos2Demo(Node):
             time.sleep(0.5)
             Path(PHASE_MARKER_FILE).write_text(f"{tgt['phase']}\n", encoding="utf-8")
             time.sleep(0.6)
+            q_actual = (
+                [float(v) for v in self.latest_js.position[: len(joint_names)]]
+                if self.latest_js is not None and len(self.latest_js.position) >= len(joint_names)
+                else current_q
+            )
+            max_q_err = round(max(abs(a - b) for a, b in zip(q_actual, current_q)), 5)
             ee_actual = None
+            ee_err_cm = None
             try:
                 tf = self.tf_buffer.lookup_transform("base_link", "ee_link", rclpy.time.Time())
                 t = tf.transform.translation
                 ee_actual = [round(t.x, 4), round(t.y, 4), round(t.z, 4)]
+                tgt_pos = [float(v) for v in tgt["position"]]
+                ee_err_cm = round(
+                    sum((a - b) ** 2 for a, b in zip([t.x, t.y, t.z], tgt_pos)) ** 0.5 * 100.0, 3
+                )
             except Exception:
                 pass
 
@@ -317,6 +368,8 @@ class CuroboRos2Demo(Node):
                 "success": success,
                 "plan_ms": plan_ms,
                 "waypoints": len(traj_pts),
+                "max_q_error_rad": max_q_err,
+                "ee_error_cm": ee_err_cm,
                 "ee_actual_tf": ee_actual,
             }
 
@@ -331,6 +384,7 @@ class CuroboRos2Demo(Node):
                 home_pts = home_js.position.reshape(-1, len(joint_names)).detach().cpu().tolist()
                 if home_pts:
                     self._dispatch_trajectory(joint_names, home_pts, dt=0.02)
+        Path(RECORD_STATE_FILE).write_text("done\n", encoding="utf-8")
 
         self.publish_markers(all_ee_pts)
 

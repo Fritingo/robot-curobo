@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import argparse
 import os
+import queue
 import re
 import signal
+import subprocess
+import threading
 from pathlib import Path
 
 from isaacsim import SimulationApp
@@ -59,9 +62,10 @@ SCENARIO_YAML = Path(
 TEX_DIR = ROBOT_INFRA_E2E / "textures"
 URDF_RESOLVED = "/tmp/custom_arm_curobo_isaac.urdf"
 USD_OUT = "/tmp/e2e_custom_arm_curobo.usd"
-FRAMES_DIR = "/tmp/curobo_e2e_frames"
 PHASE_MARKER_FILE = "/tmp/curobo_e2e_phase_marker.txt"
+RECORD_STATE_FILE = "/tmp/curobo_e2e_record_state.txt"
 ASSETS_DIR = BASE_DIR.parent.parent / "doc" / "assets" / "e2e-curobo"
+MP4_OUT = ASSETS_DIR / "e2e_curobo_arm.mp4"
 
 KEYFRAME_MAP = {
     "home": "04a_isaac_home.png",
@@ -309,23 +313,96 @@ def setup_hero_camera(stage):
     return rgb_annot
 
 
-def save_annotator_png(rgb_annot, out_path: Path) -> None:
+def capture_rgb_frame(rgb_annot) -> np.ndarray | None:
     rep.orchestrator.step(rt_subframes=1, delta_time=0.0, pause_timeline=False)
     data = rgb_annot.get_data()
     if data is None or getattr(data, "size", 0) == 0:
-        return
+        return None
     arr = np.asarray(data, dtype=np.uint8)
     if arr.ndim == 3 and arr.shape[2] == 4:
         arr = arr[:, :, :3]
+    return np.ascontiguousarray(arr)
+
+
+def save_annotator_png(rgb_annot, out_path: Path) -> None:
+    arr = capture_rgb_frame(rgb_annot)
+    if arr is None:
+        return
     out_path.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(arr).save(str(out_path))
 
 
+class AsyncVideoRecorder:
+    """Non-blocking background thread piping raw 1280x720 RGB frames to ffmpeg + saving PNGs."""
+
+    def __init__(self, mp4_path: Path, fps: int = 20) -> None:
+        self._q: queue.Queue = queue.Queue(maxsize=64)
+        self._mp4_path = mp4_path
+        self._fps = fps
+        self._proc: subprocess.Popen | None = None
+        self._thread = threading.Thread(target=self._worker, daemon=True)
+        self._thread.start()
+
+    def _ensure_ffmpeg(self) -> None:
+        if self._proc is not None:
+            return
+        self._mp4_path.parent.mkdir(parents=True, exist_ok=True)
+        self._proc = subprocess.Popen(
+            [
+                "ffmpeg", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                "-s", "1280x720", "-r", str(self._fps), "-i", "-",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "21",
+                "-preset", "fast", "-movflags", "+faststart", str(self._mp4_path),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    def _worker(self) -> None:
+        while True:
+            item = self._q.get()
+            if item is None:
+                break
+            kind, payload, path = item
+            if kind == "frame":
+                self._ensure_ffmpeg()
+                if self._proc and self._proc.stdin:
+                    try:
+                        self._proc.stdin.write(payload.tobytes())
+                    except BrokenPipeError:
+                        pass
+            elif kind == "png" and path is not None:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                Image.fromarray(payload).save(str(path))
+            self._q.task_done()
+
+    def push_frame(self, arr: np.ndarray) -> None:
+        try:
+            self._q.put_nowait(("frame", arr, None))
+        except queue.Full:
+            pass
+
+    def push_png(self, arr: np.ndarray, out_path: Path) -> None:
+        try:
+            self._q.put_nowait(("png", arr, out_path))
+        except queue.Full:
+            pass
+
+    def close(self) -> None:
+        self._q.put(None)
+        self._thread.join(timeout=10.0)
+        if self._proc is not None:
+            if self._proc.stdin:
+                self._proc.stdin.close()
+            self._proc.wait(timeout=15)
+
+
 def main() -> None:
-    os.makedirs(FRAMES_DIR, exist_ok=True)
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
-    if os.path.exists(PHASE_MARKER_FILE):
-        os.remove(PHASE_MARKER_FILE)
+    for f in (PHASE_MARKER_FILE, RECORD_STATE_FILE):
+        if os.path.exists(f):
+            os.remove(f)
 
     scenario = yaml.safe_load(SCENARIO_YAML.read_text(encoding="utf-8"))
     resolved_urdf = resolve_urdf_paths(URDF_SRC, URDF_RESOLVED)
@@ -347,27 +424,37 @@ def main() -> None:
     save_annotator_png(rgb_annotator, ASSETS_DIR / "03_isaac_curobo_scene.png")
 
     step_idx = 0
-    frame_idx = 0
     captured_phases = set()
     stop_file = "/tmp/curobo_e2e_stop_isaac"
     if os.path.exists(stop_file):
         os.remove(stop_file)
+    recorder = AsyncVideoRecorder(MP4_OUT, fps=20)
 
     while simulation_app.is_running() and not os.path.exists(stop_file):
         world.step(render=True)
         step_idx += 1
-        if step_idx % 3 == 0:
-            save_annotator_png(rgb_annotator, Path(FRAMES_DIR) / f"frame_{frame_idx:05d}.png")
-            frame_idx += 1
+        rec_state = ""
+        if os.path.exists(RECORD_STATE_FILE):
+            try:
+                rec_state = Path(RECORD_STATE_FILE).read_text(encoding="utf-8").strip()
+            except OSError:
+                pass
+        if rec_state == "recording" and step_idx % 3 == 0:
+            arr = capture_rgb_frame(rgb_annotator)
+            if arr is not None:
+                recorder.push_frame(arr)
         if os.path.exists(PHASE_MARKER_FILE):
             try:
                 phase = Path(PHASE_MARKER_FILE).read_text(encoding="utf-8").strip()
                 if phase in KEYFRAME_MAP and phase not in captured_phases:
-                    save_annotator_png(rgb_annotator, ASSETS_DIR / KEYFRAME_MAP[phase])
+                    arr = capture_rgb_frame(rgb_annotator)
+                    if arr is not None:
+                        recorder.push_png(arr, ASSETS_DIR / KEYFRAME_MAP[phase])
                     captured_phases.add(phase)
             except OSError:
                 pass
 
+    recorder.close()
     signal.signal(signal.SIGALRM, lambda *_: os._exit(0))
     signal.alarm(15)
     simulation_app.close()

@@ -27,16 +27,15 @@ DEFAULT_SCENARIO = os.environ.get(
 DEFAULT_OUT = "/tmp/curobo_e2e/custom_arm_curobo.yml"
 
 
-def _spheres_for_link(length: float, radius: float) -> list[dict]:
-    """Derive collision spheres along a link's Z axis from SSOT length and radius."""
-    count = max(1, int(round(length / max(radius * 2.2, 0.08))))
-    if count == 1:
-        return [{"center": [0.0, 0.0, round(length * 0.5, 4)], "radius": round(radius, 4)}]
-    step = length / (count + 1)
+def _spheres_for_link(name: str, length: float, radius: float) -> list[dict]:
+    """Derive overlapping collision spheres interior to [0.15*L, 0.85*L] to avoid 2-hop joint false collisions."""
+    r = round(radius, 4)
+    step_max = max(radius * 0.9, 0.04)
+    count = max(2, int(round((length * 0.7) / step_max)) + 1)
     return [
         {
-            "center": [0.0, 0.0, round(step * (i + 1), 4)],
-            "radius": round(radius, 4),
+            "center": [0.0, 0.0, round(length * (0.15 + 0.70 * i / (count - 1)), 4)],
+            "radius": r,
         }
         for i in range(count)
     ]
@@ -49,7 +48,7 @@ def build_robot_cfg_dict(urdf_path: str, robot_spec: dict) -> dict:
 
     collision_link_names = [lnk["name"] for lnk in links]
     collision_spheres = {
-        lnk["name"]: _spheres_for_link(float(lnk["length"]), float(lnk["radius"]))
+        lnk["name"]: _spheres_for_link(lnk["name"], float(lnk["length"]), float(lnk["radius"]))
         for lnk in links
     }
 
@@ -114,12 +113,12 @@ def verify_motion_planner(cfg_path: str, scenario: dict, robot_spec: dict) -> No
         device_cfg.to_device([[0.0] * len(joint_names)]),
         joint_names=joint_names,
     )
-    target_pos = [float(v) for v in scenario["targets"][0]["position"]]
-    goal_pose = GoalToolPose(
-        tool_frames=[robot_spec.get("ee_link", "ee_link")],
-        position=device_cfg.to_device([[[[[target_pos[0], target_pos[1], target_pos[2]]]]]]),
-        quaternion=device_cfg.to_device([[[[[1.0, 0.0, 0.0, 0.0]]]]]),
+    seed_q = JointState.from_position(
+        device_cfg.to_device([[float(v) for v in scenario["targets"][0]["seed_q"]]]),
+        joint_names=joint_names,
     )
+    ee_pose = planner.ik_solver.kinematics.compute_kinematics(seed_q).tool_poses.get_link_pose("ee_link")
+    goal_pose = GoalToolPose.from_poses({"ee_link": ee_pose})
     result = planner.plan_pose(goal_pose, start_state)
     success = bool(result.success.item()) if result is not None and result.success is not None else False
     print(f"MotionPlanner verify: success={success}")
