@@ -15,8 +15,20 @@ DEFAULT_FASTRTPS_PROFILE = "/etc/ros/fastdds-localhost.xml"
 
 
 def _cache_dirs() -> tuple[Path, Path]:
-    """Return host-side cuRobo and Warp cache directories."""
-    cache_root = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    """Return host-side cuRobo and Warp cache directories.
+
+    Under robot-infra v3.0 B3 + NAS, ~/.cache is an ephemeral node-local emptyDir (10Gi),
+    whereas ~/.local/curobo_cache resides on the persistent NAS PVC (~).
+    Explicit CUROBO_CACHE_DIR / WARP_CACHE_DIR take precedence; set CUROBO_CACHE_MODE=ephemeral
+    to opt into XDG_CACHE_HOME (~/.cache).
+    """
+    mode = os.environ.get("CUROBO_CACHE_MODE", "persistent").strip().lower()
+    if mode == "ephemeral":
+        cache_root = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    else:
+        cache_root = Path(
+            os.environ.get("CUROBO_CACHE_ROOT", Path.home() / ".local" / "curobo_cache")
+        )
     curobo_cache = Path(os.environ.get("CUROBO_CACHE_DIR", cache_root / "curobo"))
     warp_cache = Path(os.environ.get("WARP_CACHE_DIR", cache_root / "warp"))
     return curobo_cache, warp_cache
@@ -39,28 +51,47 @@ def _cache_mounts() -> list[str]:
     ]
 
 
+def _inner_fastdds_profile() -> str:
+    """Resolve inner mig-podman FastDDS profile, preventing outer SHM leakage."""
+    explicit = os.environ.get("CUROBO_FASTDDS_PROFILE", "").strip()
+    if explicit:
+        return explicit
+    outer = os.environ.get("FASTRTPS_DEFAULT_PROFILES_FILE", "").strip()
+    if outer and "shm" not in Path(outer).name.lower():
+        return outer
+    return DEFAULT_FASTRTPS_PROFILE
+
+
 def _fastdds_env_flags() -> list[str]:
     """Return ROS 2 Jazzy FastDDS 127.0.0.1 UDPv4-only and runtime env flags."""
-    profile = os.environ.get("FASTRTPS_DEFAULT_PROFILES_FILE", DEFAULT_FASTRTPS_PROFILE)
+    profile = _inner_fastdds_profile()
     domain_id = os.environ.get("ROS_DOMAIN_ID", "0")
     discovery_range = os.environ.get("ROS_AUTOMATIC_DISCOVERY_RANGE", "SUBNET")
     alloc_conf = os.environ.get("PYTORCH_ALLOC_CONF", "expandable_segments:True")
-    return [
-        "-e",
-        "RMW_IMPLEMENTATION=rmw_fastrtps_cpp",
-        "-e",
-        f"ROS_DOMAIN_ID={domain_id}",
-        "-e",
-        f"ROS_AUTOMATIC_DISCOVERY_RANGE={discovery_range}",
-        "-e",
-        f"FASTRTPS_DEFAULT_PROFILES_FILE={profile}",
-        "-e",
-        "WARP_CACHE_DIR=/root/.cache/warp",
-        "-e",
-        "CUROBO_CACHE_DIR=/root/.cache/curobo",
-        "-e",
-        f"PYTORCH_ALLOC_CONF={alloc_conf}",
-    ]
+    flags: list[str] = []
+    if profile != DEFAULT_FASTRTPS_PROFILE and Path(profile).is_file():
+        flags.extend(["-v", f"{profile}:{profile}:ro"])
+    flags.extend(
+        [
+            "-e",
+            "RMW_IMPLEMENTATION=rmw_fastrtps_cpp",
+            "-e",
+            f"ROS_DOMAIN_ID={domain_id}",
+            "-e",
+            f"ROS_AUTOMATIC_DISCOVERY_RANGE={discovery_range}",
+            "-e",
+            f"FASTRTPS_DEFAULT_PROFILES_FILE={profile}",
+            "-e",
+            f"FASTDDS_DEFAULT_PROFILES_FILE={profile}",
+            "-e",
+            "WARP_CACHE_DIR=/root/.cache/warp",
+            "-e",
+            "CUROBO_CACHE_DIR=/root/.cache/curobo",
+            "-e",
+            f"PYTORCH_ALLOC_CONF={alloc_conf}",
+        ]
+    )
+    return flags
 
 
 def _base_run_cmd(image: str, workdir: str | None = None) -> list[str]:
@@ -84,16 +115,25 @@ def _base_run_cmd(image: str, workdir: str | None = None) -> list[str]:
 def build_command(args: argparse.Namespace) -> list[str]:
     """Construct the mig-podman command for the requested subcommand."""
     if args.command == "build":
-        return [
+        cmd = [
             "mig-podman",
             "build",
             "--network=host",
-            "-t",
-            args.image,
-            "-f",
-            args.dockerfile,
-            args.context,
         ]
+        if getattr(args, "base_image", None):
+            cmd.extend(["--build-arg", f"BASE_IMAGE={args.base_image}"])
+        for build_arg in getattr(args, "build_arg", None) or []:
+            cmd.extend(["--build-arg", build_arg])
+        cmd.extend(
+            [
+                "-t",
+                args.image,
+                "-f",
+                args.dockerfile,
+                args.context,
+            ]
+        )
+        return cmd
     if args.command == "smoke":
         py_cmd = (
             "import torch, warp, rclpy, curobo; "
@@ -134,6 +174,17 @@ def main(argv: list[str] | None = None) -> int:
     p_build.add_argument("--image", default=DEFAULT_IMAGE)
     p_build.add_argument("--dockerfile", default="docker/Dockerfile.curobo")
     p_build.add_argument("--context", default=".")
+    p_build.add_argument(
+        "--base-image",
+        default=None,
+        help="Optional air-gap BASE_IMAGE override (e.g. registry.internal:5000/osrf/ros:jazzy-ros-base)",
+    )
+    p_build.add_argument(
+        "--build-arg",
+        action="append",
+        default=[],
+        help="Additional --build-arg KEY=VAL forwarded to mig-podman build (repeatable)",
+    )
 
     p_smoke = sub.add_parser("smoke", help="Run L2 GPU/Warp/cuRobo/rclpy smoke test")
     p_smoke.add_argument("--image", default=DEFAULT_IMAGE)

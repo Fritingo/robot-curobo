@@ -1,6 +1,7 @@
 FROM busybox:1.38-musl
 LABEL org.opencontainers.image.title="robot-curobo bundle" \
-      org.opencontainers.image.description="Air-gapped offline bundle for Fritingo/robot-curobo v1.1.0 (rootless Podman cuRobo v2 + ROS 2 Jazzy + Isaac Sim 6.2)" \
+      org.opencontainers.image.version="1.2.0" \
+      org.opencontainers.image.description="Air-gapped offline bundle for Fritingo/robot-curobo v1.2.0 (rootless Podman cuRobo v2 + ROS 2 Jazzy + Isaac Sim 6.2 on robot-infra v3.0 B3 + NAS)" \
       org.opencontainers.image.source="https://github.com/Fritingo/robot-curobo"
 WORKDIR /opt/bundle
 COPY dist/robot-curobo-v1-bundle.zip /opt/bundle/robot-curobo-v1-bundle.zip

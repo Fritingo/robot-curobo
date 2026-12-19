@@ -15,6 +15,69 @@ from typing import Any
 
 DEFAULT_IMAGE = "localhost/robot-curobo:v2-jazzy"
 DEFAULT_FASTRTPS_PROFILE = "/etc/ros/fastdds-localhost.xml"
+DEFAULT_REGISTRIES_CONF = "/etc/containers/registries.conf"
+
+
+def _resolve_cache_dirs() -> tuple[Path, Path]:
+    """Resolve host-side cuRobo and Warp cache directories.
+
+    Under robot-infra v3.0 B3 + NAS, ~/.cache is an ephemeral node-local emptyDir (10Gi),
+    whereas ~/.local/curobo_cache resides on the persistent NAS PVC (~).
+    """
+    mode = os.environ.get("CUROBO_CACHE_MODE", "persistent").strip().lower()
+    if mode == "ephemeral":
+        default_root = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    else:
+        default_root = Path(
+            os.environ.get("CUROBO_CACHE_ROOT", Path.home() / ".local" / "curobo_cache")
+        )
+    curobo_cache = Path(os.environ.get("CUROBO_CACHE_DIR", default_root / "curobo"))
+    warp_cache = Path(os.environ.get("WARP_CACHE_DIR", default_root / "warp"))
+    return curobo_cache, warp_cache
+
+
+def _is_ephemeral_cache_path(path: Path) -> bool:
+    """Return True if path resides under ephemeral ~/.cache or /tmp."""
+    resolved = path.expanduser().resolve(strict=False)
+    ephemeral_roots = [
+        (Path.home() / ".cache").resolve(strict=False),
+        Path("/tmp").resolve(strict=False),
+    ]
+    for root in ephemeral_roots:
+        if resolved == root or root in resolved.parents:
+            return True
+    return False
+
+
+def _probe_ro_dir(path: Path) -> dict[str, Any]:
+    """Inspect a shared read-only mount directory."""
+    exists = path.exists()
+    return {
+        "path": str(path),
+        "exists": exists,
+        "read_only": exists and (not os.access(path, os.W_OK)),
+    }
+
+
+def _probe_registries_conf(path: Path) -> dict[str, Any]:
+    """Inspect /etc/containers/registries.conf for air-gap registry configuration."""
+    exists = path.is_file()
+    airgap_configured = False
+    if exists:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            active_lines = [
+                ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")
+            ]
+            joined = "\n".join(active_lines)
+            airgap_configured = ("[[registry]]" in joined) or ("insecure = true" in joined)
+        except OSError:
+            airgap_configured = False
+    return {
+        "path": str(path),
+        "exists": exists,
+        "airgap_configured": airgap_configured,
+    }
 
 
 def _run_probe(cmd: list[str], timeout: int = 5) -> dict[str, Any]:
@@ -43,24 +106,45 @@ def collect_preflight() -> dict[str, Any]:
     podman = shutil.which("podman")
     nvidia_smi = shutil.which("nvidia-smi")
 
-    cache_root = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-    curobo_cache = Path(os.environ.get("CUROBO_CACHE_DIR", cache_root / "curobo"))
-    warp_cache = Path(os.environ.get("WARP_CACHE_DIR", cache_root / "warp"))
-    fastdds_profile = os.environ.get("FASTRTPS_DEFAULT_PROFILES_FILE", DEFAULT_FASTRTPS_PROFILE)
+    curobo_cache, warp_cache = _resolve_cache_dirs()
+    curobo_cache_ephemeral = _is_ephemeral_cache_path(curobo_cache)
+    warp_cache_ephemeral = _is_ephemeral_cache_path(warp_cache)
+    cache_persistence = "ephemeral" if (curobo_cache_ephemeral or warp_cache_ephemeral) else "persistent"
+
+    outer_fastdds_profile = (
+        os.environ.get("FASTRTPS_DEFAULT_PROFILES_FILE")
+        or os.environ.get("FASTDDS_DEFAULT_PROFILES_FILE")
+        or DEFAULT_FASTRTPS_PROFILE
+    )
+    outer_fastdds_shm_active = (
+        os.environ.get("ROS_FASTDDS_PROFILE", "").strip().lower() == "shm"
+        or "shm" in Path(outer_fastdds_profile).name.lower()
+    )
+    fastdds_profile = os.environ.get("CUROBO_FASTDDS_PROFILE", DEFAULT_FASTRTPS_PROFILE)
+
     isaac_sim_dir = Path(os.environ.get("ISAAC_SIM_PATH", "/opt/isaac-sim"))
+    isaac_assets_dir = Path(os.environ.get("ISAAC_ASSETS_RO_DIR", "/opt/isaac-assets"))
+    robot_skills_dir = Path(os.environ.get("ROBOT_SKILL_DIR", "/opt/robot-skills"))
     isaac_kit_root = Path(
         os.environ.get("ISAAC_KIT_PORTABLE_ROOT", Path.home() / ".isaac-sim-6.2" / "kit")
     )
+    podman_storage_dir = Path.home() / ".local" / "share" / "containers"
+    registries_conf = Path(os.environ.get("CONTAINERS_REGISTRIES_CONF", DEFAULT_REGISTRIES_CONF))
     subuid_path = Path("/etc/subuid")
     subuid_empty = (not subuid_path.exists()) or (subuid_path.read_text(encoding="utf-8").strip() == "")
 
-    isaac_sim_exists = isaac_sim_dir.exists()
-    isaac_sim_ro = isaac_sim_exists and (not os.access(isaac_sim_dir, os.W_OK))
     kit_root_writable = (
         os.access(isaac_kit_root, os.W_OK)
         if isaac_kit_root.exists()
         else os.access(isaac_kit_root.parent, os.W_OK)
         if isaac_kit_root.parent.exists()
+        else os.access(Path.home(), os.W_OK)
+    )
+    podman_storage_writable = (
+        os.access(podman_storage_dir, os.W_OK)
+        if podman_storage_dir.exists()
+        else os.access(podman_storage_dir.parent, os.W_OK)
+        if podman_storage_dir.parent.exists()
         else os.access(Path.home(), os.W_OK)
     )
 
@@ -72,20 +156,29 @@ def collect_preflight() -> dict[str, Any]:
         "ros_domain_id": os.environ.get("ROS_DOMAIN_ID", "0"),
         "fastdds_profile": fastdds_profile,
         "fastdds_profile_exists": bool(fastdds_profile and Path(fastdds_profile).is_file()),
+        "outer_fastdds_profile": outer_fastdds_profile,
+        "outer_fastdds_shm_active": outer_fastdds_shm_active,
         "curobo_cache_dir": str(curobo_cache),
         "curobo_cache_exists": curobo_cache.exists(),
+        "curobo_cache_ephemeral": curobo_cache_ephemeral,
         "warp_cache_dir": str(warp_cache),
         "warp_cache_exists": warp_cache.exists(),
-        "isaac_sim_ro_dir": {
-            "path": str(isaac_sim_dir),
-            "exists": isaac_sim_exists,
-            "read_only": isaac_sim_ro,
-        },
+        "warp_cache_ephemeral": warp_cache_ephemeral,
+        "cache_persistence": cache_persistence,
+        "isaac_sim_ro_dir": _probe_ro_dir(isaac_sim_dir),
+        "isaac_assets_ro_dir": _probe_ro_dir(isaac_assets_dir),
+        "robot_skills_ro_dir": _probe_ro_dir(robot_skills_dir),
         "isaac_kit_portable_root_writable": {
             "path": str(isaac_kit_root),
             "exists": isaac_kit_root.exists(),
             "writable": kit_root_writable,
         },
+        "podman_storage_dir": {
+            "path": str(podman_storage_dir),
+            "exists": podman_storage_dir.exists(),
+            "writable": podman_storage_writable,
+        },
+        "registries_conf": _probe_registries_conf(registries_conf),
         "single_uid_mode": subuid_empty,
     }
 
@@ -117,13 +210,29 @@ def collect_preflight() -> dict[str, Any]:
         next_actions.append("Verify NVIDIA driver and GPU device access")
     if not checks["fastdds_profile_exists"]:
         issues.append(f"FastDDS profile missing: {fastdds_profile}")
-        next_actions.append("Ensure /etc/ros/fastdds-localhost.xml exists or set FASTDDS_DEFAULT_PROFILES_FILE")
+        next_actions.append("Ensure /etc/ros/fastdds-localhost.xml exists or set CUROBO_FASTDDS_PROFILE")
+    if outer_fastdds_shm_active:
+        issues.append(
+            "Outer Pod has FastDDS SHM active; outer<->inner mig-podman traffic MUST use /etc/ros/fastdds-localhost.xml (UDPv4-only)"
+        )
+        next_actions.append(
+            "Keep inner mig-podman on /etc/ros/fastdds-localhost.xml (enforced by curobo_podman_ctl.py) and launch outer bridge nodes with ROS_FASTDDS_PROFILE=localhost unless MIG_PODMAN_SHARE_IPC=1"
+        )
+    if cache_persistence == "ephemeral":
+        issues.append(
+            "cuRobo/Warp JIT cache points to ephemeral ~/.cache or /tmp (wiped on Pod restart under robot-infra v3.0 B3 + NAS)"
+        )
+        next_actions.append(
+            "Use persistent NAS path ~/.local/curobo_cache/{warp,curobo} (default) or set WARP_CACHE_DIR and CUROBO_CACHE_DIR to persistent storage"
+        )
     if not checks["curobo_image_present"]:
         issues.append(f"Container image not found: {DEFAULT_IMAGE}")
-        next_actions.append("Run curobo_podman_ctl.py build (or load-tar in air-gap mode)")
+        next_actions.append("Run curobo_podman_ctl.py build (or load-tar / pull from air-gap registry)")
     if checks["storage_driver"] == "vfs":
         issues.append("Podman storage_driver is vfs (slow single-UID fallback)")
-        next_actions.append("Configure native overlayfs or fuse-overlayfs if available")
+        next_actions.append(
+            "Mount a node-local emptyDir at ~/.local/share/containers (60Gi in robot-infra v3.0 B3 + NAS) for native overlay"
+        )
 
     ready = bool(mig_podman and nvidia_smi and checks["nvidia_smi"]["ok"])
     return {"ready": ready, "checks": checks, "issues": issues, "next_actions": next_actions}

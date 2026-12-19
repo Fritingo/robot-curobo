@@ -1,14 +1,14 @@
 {
   "name": "robot-curobo",
   "displayName": "Robot-cuRobo (cuRobo v2 · Rootless Podman · ROS 2 Jazzy)",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": {
     "name": "Fritingo",
     "url": "https://github.com/Fritingo"
   },
   "homepage": "https://github.com/Fritingo/robot-curobo",
   "repository": "https://github.com/Fritingo/robot-curobo",
-  "description": "NVIDIA cuRobo v2 GPU-accelerated motion planning inside rootless Podman (mig-podman) for Fritingo/robot-infra minimal Pods: CUDA/Warp JIT cache, ROS 2 Jazzy FastDDS 127.0.0.1 UDPv4-only bridge, Isaac Sim 6.2 SSOT integration, and L0-L6 verification.",
+  "description": "NVIDIA cuRobo v2 GPU-accelerated motion planning inside rootless Podman (mig-podman) for Fritingo/robot-infra v3.0 (B3 + NAS, Air-Gap): persistent Warp/cuRobo JIT cache, ROS 2 Jazzy FastDDS 127.0.0.1 UDPv4-only bridge, Isaac Sim 6.2 SSOT integration, and L0-L6 verification.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Run L0-L2 preflight and smoke test for cuRobo v2 inside rootless mig-podman in robot-infra",

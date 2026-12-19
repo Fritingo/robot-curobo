@@ -1,11 +1,16 @@
-FROM ros:jazzy-ros-base
+ARG BASE_IMAGE=ros:jazzy-ros-base
+FROM ${BASE_IMAGE}
+
+ARG CUROBO_PIP_SPEC="nvidia-curobo[cu12-torch] @ git+https://github.com/NVlabs/curobo.git@main"
+ARG PIP_INDEX_URL=""
+ARG PIP_TRUSTED_HOST=""
 
 ENV DEBIAN_FRONTEND=noninteractive \
     ROS_DISTRO=jazzy \
     PIP_BREAK_SYSTEM_PACKAGES=1 \
     PIP_NO_CACHE_DIR=1
 
-# Rootless Podman apt-get sandbox fix
+# Rootless Podman single-UID apt-get sandbox fix
 RUN echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/99sandbox
 
 # System & ROS 2 Jazzy dependencies
@@ -23,20 +28,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ros-jazzy-sensor-msgs \
     ros-jazzy-geometry-msgs \
     ros-jazzy-trajectory-msgs \
+    ros-jazzy-control-msgs \
+    ros-jazzy-visualization-msgs \
     ros-jazzy-moveit-msgs \
     ros-jazzy-tf2-ros \
     ros-jazzy-tf2-geometry-msgs \
     ros-jazzy-xacro \
     && rm -rf /var/lib/apt/lists/*
 
-# Install cuRobo from NVlabs/curobo main with cu12-torch extra
+# Install cuRobo v2 (supports air-gap PIP_INDEX_URL / PIP_TRUSTED_HOST overrides)
 # Note: cu12-torch installs PyTorch with CUDA 12.x + warp-lang + curobo dependencies
-RUN pip3 install --no-cache-dir --ignore-installed "nvidia-curobo[cu12-torch] @ git+https://github.com/NVlabs/curobo.git@main"
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ros-jazzy-control-msgs \
-    ros-jazzy-visualization-msgs \
-    && rm -rf /var/lib/apt/lists/*
+RUN PIP_EXTRA_ARGS="" && \
+    if [ -n "${PIP_INDEX_URL}" ]; then PIP_EXTRA_ARGS="${PIP_EXTRA_ARGS} --index-url ${PIP_INDEX_URL}"; fi && \
+    if [ -n "${PIP_TRUSTED_HOST}" ]; then PIP_EXTRA_ARGS="${PIP_EXTRA_ARGS} --trusted-host ${PIP_TRUSTED_HOST}"; fi && \
+    pip3 install --no-cache-dir --ignore-installed ${PIP_EXTRA_ARGS} "${CUROBO_PIP_SPEC}"
 
 ENV WARP_CACHE_DIR=/root/.cache/warp \
     CUROBO_CACHE_DIR=/root/.cache/curobo \

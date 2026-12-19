@@ -22,4 +22,10 @@ fi
 export TRITON_LIBCUDA_PATH="${TRITON_LIBCUDA_PATH:-${MULTIARCH_LIB_DIR}}"
 export LD_LIBRARY_PATH="${MULTIARCH_LIB_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 
+# Enforce 127.0.0.1 UDPv4-only FastDDS when mounted inside mig-podman
+if [ -f "/etc/ros/fastdds-localhost.xml" ]; then
+  export FASTRTPS_DEFAULT_PROFILES_FILE="${FASTRTPS_DEFAULT_PROFILES_FILE:-/etc/ros/fastdds-localhost.xml}"
+  export FASTDDS_DEFAULT_PROFILES_FILE="${FASTDDS_DEFAULT_PROFILES_FILE:-/etc/ros/fastdds-localhost.xml}"
+fi
+
 exec "$@"
