@@ -231,7 +231,7 @@ def collect_preflight() -> dict[str, Any]:
     if checks["storage_driver"] == "vfs":
         issues.append("Podman storage_driver is vfs (slow single-UID fallback)")
         next_actions.append(
-            "Mount a node-local emptyDir at ~/.local/share/containers (60Gi in robot-infra v3.0 B3 + NAS) for native overlay"
+            "Mount a node-local robot-local-path PVC (default, 60Gi ext4/xfs) or legacy B3 emptyDir at ~/.local/share/containers for native overlay (never NFS)"
         )
 
     ready = bool(mig_podman and nvidia_smi and checks["nvidia_smi"]["ok"])

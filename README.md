@@ -1,14 +1,16 @@
 # robot-curobo
 
-NVIDIA cuRobo v2 GPU-accelerated motion planning inside **rootless Podman (`mig-podman`)** for `Fritingo/robot-infra` **v3.0.0** Pods (fixed `dev` UID `1000`, B3 + NAS 7-mount layout, Air-Gap `robot-registries-conf`), with persistent Warp/cuRobo JIT caching (`~/.local/curobo_cache/{warp,curobo}`), ROS 2 Jazzy FastDDS `127.0.0.1` UDPv4-only bridging, and Isaac Sim 6.2 SSOT integration.
+NVIDIA cuRobo v2 GPU-accelerated motion planning inside **rootless Podman (`mig-podman`)** for `Fritingo/robot-infra` **v3.0.0** Pods (fixed `dev` UID `1000`, B3 + NAS 7-mount layout with dual-mode Podman storage [`robot-local-path` local NVMe PVC default vs optional legacy B3 `emptyDir`], Air-Gap `robot-registries-conf`), with persistent Warp/cuRobo JIT caching (`~/.local/curobo_cache/{warp,curobo}`), ROS 2 Jazzy FastDDS `127.0.0.1` UDPv4-only bridging, and Isaac Sim 6.2 SSOT integration.
 
-## 3-Repo Ecosystem Compatibility Matrix
+## 3-Repo Ecosystem Compatibility Matrix & Air-Gap Docker Images
 
 | Repository | Version | Container / Bundle Images | Key v3.0 Alignment |
 | :--- | :---: | :--- | :--- |
-| **`robot-infra`** | **v3.0.0** | `fritingo/robot-infra:v3.0.0`, `:minimal`, `:latest` (charts `robot-platform` + `robot-workspace` `3.0.0`) | Fixed `dev` (UID `1000`), B3 + NAS 7-mount layout, Air-Gap `robot-registries-conf`, HTTP-only Selkies X11/XFCE4 |
-| **`robot-skill`** | **v3.3.0** | `fritingo/robot-skill:v3`, `:v3.3.0`, `:latest` | `robot-infra` plugin (`3.3.0`), `validate_isaac_ros.py --strict`, B3 + NAS + Air-Gap skill workflows |
-| **`robot-curobo`** | **v1.2.0** | `fritingo/robot-curobo:v1`, `:v1.2.0`, `:latest` | `robot-curobo` plugin (`1.2.0`), persistent NAS JIT cache, FastDDS SHM boundary guard, Air-Gap `Dockerfile.curobo` |
+| **`robot-infra`** | **v3.0.0** | Core: `registry.internal:5000/robot-infra/workspace:3.0.0` (`fritingo/robot-infra:v3.0.0`, `:minimal`, `:latest`); PVC-mode only: `rancher/local-path-provisioner:v0.0.39` + `library/busybox:1.38-musl` (not needed in `--containers-mode emptyDir`) | Fixed `dev` (UID `1000`), dual-mode `containers` storage (`robot-local-path` NVMe PVC default / legacy `emptyDir`), Air-Gap `robot-registries-conf`, HTTP-only Selkies X11 + WebRTC `status.hostIP`, DCGM `DCGM_FI_DEV_*` |
+| **`robot-skill`** | **v3.3.0** | Offline Skill Bundle (`busybox:1.38-musl`): `fritingo/robot-skill:v3`, `:v3.3.0`, `:latest` | `robot-infra` plugin (`3.3.0`), `validate_isaac_ros.py --strict`, dual-mode Podman storage preflight & Air-Gap workflows |
+| **`robot-curobo`** | **v1.2.0** | Offline Skill Bundle (`busybox:1.38-musl`, NOT runtime): `fritingo/robot-curobo:v1`, `:v1.2.0`, `:latest`<br>Inner Runtime Image (`Dockerfile.curobo`, base `ros:jazzy-ros-base`): `localhost/robot-curobo:v2-jazzy` (`registry.internal:5000/robot-curobo:v2-jazzy`) | `robot-curobo` plugin (`1.2.0`), image persists across Pod restarts in default `robot-local-path` PVC mode, persistent NAS JIT cache (`~/.local/curobo_cache/{warp,curobo}` since `~/.cache` remains ephemeral `10Gi` `emptyDir`), FastDDS SHM boundary guard |
+
+> See `robot-infra/doc/from-zero-deployment-guide.md` for the complete 4-tier Air-Gap Docker Images inventory (including optional smoke images `ubuntu:24.04`, `busybox:1.38-musl`, `ros:jazzy-ros-base` and build-time bases `node:22-slim`, `golang:1.26.12-bookworm`, `ubuntu:24.04`, `busybox:1.38-musl`).
 
 ## Structure
 - `plugins/robot-curobo/` — Antigravity plugin (`robot-curobo` v1.2.0), rules (`rules/AGENTS.md`), and `curobo-podman-motion` skill.

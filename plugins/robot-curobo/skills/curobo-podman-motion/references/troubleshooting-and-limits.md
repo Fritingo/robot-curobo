@@ -5,7 +5,7 @@
 - **Fix**:
   1. Ensure `echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/99sandbox` runs before `apt-get update`.
   2. Always build with `mig-podman build --network=host` (auto-injected when `/dev/net/tun` is absent under `mountTun: false`).
-  3. Confirm `~/.local/share/containers` is mounted on the B3 node-local `emptyDir` (`60Gi`) so `curobo_podman_preflight.py` reports `storage_driver: overlay` instead of `vfs`.
+  3. Confirm `~/.local/share/containers` is mounted on the node-local `robot-local-path` NVMe PVC (`60Gi`, default) or legacy B3 `emptyDir` (`60Gi`, never NFS) so `curobo_podman_preflight.py` reports `storage_driver: overlay` instead of `vfs`.
 
 ## 2. FastDDS Discovery Fails Between Outer Pod and Inner `mig-podman`
 - **Symptom**: `ros2 topic list` inside `mig-podman` does not see `/joint_states` from Isaac Sim 6.2, or messages drop when outer Pod uses `ROS_FASTDDS_PROFILE=shm`.
@@ -19,16 +19,16 @@
 - **Fix**: Pass `--portable-root "${ISAAC_KIT_PORTABLE_ROOT:-$HOME/.isaac-sim-6.2/kit}"` (plus optional `ISAAC_CACHE_ROOT` / `ISAAC_XDG_ROOT`) to Kit 110 and verify `isaac_kit_portable_root_writable` in `curobo_podman_preflight.py`.
 
 ## 4. Cold `MotionPlanner.warmup()` After Pod Restart (B3 + NAS Cache)
-- **Symptom**: First `warmup()` takes 30–90 seconds again after every Pod restart.
-- **Cause**: Under `robot-infra` v3.0 B3 + NAS, `~/.cache` is an **ephemeral `10Gi` `emptyDir`** wiped on Pod recreation.
+- **Symptom**: First `warmup()` takes 30–90 seconds again after every Pod restart (even when `localhost/robot-curobo:v2-jazzy` persisted on `robot-local-path`).
+- **Cause**: Even in default `robot-local-path` PVC mode, `~/.cache` is **STILL an ephemeral `10Gi` `emptyDir`** wiped on Pod recreation.
 - **Fix**: Keep `WARP_CACHE_DIR` / `CUROBO_CACHE_DIR` on persistent NAS `~/.local/curobo_cache/{warp,curobo}` (default in `curobo_podman_ctl.py` and `run_e2e_curobo.sh`). Check `cache_persistence` in `curobo_podman_preflight.py`.
 
-## 5. Air-Gap Image Pull / Ephemeral Container Storage Eviction
-- **Symptom**: `mig-podman pull`/`build` fails to reach `docker.io`, built image disappears after Pod restart, or Pod gets evicted for ephemeral-storage usage.
+## 5. Air-Gap Image Pull / Container Storage Persistence & Eviction
+- **Symptom**: `mig-podman pull`/`build` fails to reach `docker.io`, built image disappears after Pod restart, or Pod triggers `RobotTenantEmptyDirUsageHigh` / eviction.
 - **Fix**:
-  1. Verify `/etc/containers/registries.conf` (`robot-registries-conf` ConfigMap) is mounted (`registries_conf` in preflight) and pass `--base-image registry.internal:5000/osrf/ros:jazzy-ros-base` (or use `load-tar`).
-  2. Push custom built images to `registry.internal:5000/<team>/<image>:<tag>` because `~/.local/share/containers` (`60Gi` `emptyDir`) resets on Pod restart.
-  3. Run `podman-prune-safe` regularly to stay below the `60Gi` `emptyDir` / 85% alert threshold, and keep `$HOME` under `40Gi` (85% NAS PVC alert).
+  1. Verify `/etc/containers/registries.conf` (`robot-registries-conf` ConfigMap) is mounted (`registries_conf` in preflight) and pass `--base-image registry.internal:5000/library/ros:jazzy-ros-base` (or `osrf/ros:jazzy-ros-base`, or use `load-tar`). Note `fritingo/robot-curobo:v1.2.0` is an offline skill bundle zip, NOT a runnable cuRobo image (`localhost/robot-curobo:v2-jazzy`).
+  2. In **default `robot-local-path` PVC mode** (`WaitForFirstConsumer`, `Retain`), `localhost/robot-curobo:v2-jazzy` survives Pod restarts on the same GPU node. In **optional legacy `--containers-mode emptyDir` mode** (or when rescheduling across GPU nodes), `~/.local/share/containers` resets — push custom images to `registry.internal:5000/robot-curobo:v2-jazzy` or reload via `load-tar`.
+  3. Run `podman-prune-safe` regularly to stay below the `60Gi` container storage quota, keep transient `~/.cache` + `/tmp` below the `18Gi` ephemeral alert budget in default PVC mode (`78Gi` in `emptyDir` mode), and keep `$HOME` under `40Gi` (85% NAS PVC alert).
 
 ## 6. `cudaErrorMemoryAllocation` Alongside Isaac Sim 6.2
 - **Symptom**: OOM when launching cuRobo while Isaac Sim RTX is active.

@@ -71,9 +71,9 @@
 
 | 倉庫 | 版本 | 職責層級 | 關鍵修正項目 |
 | :--- | :---: | :--- | :--- |
-| **`robot-infra`** | **v3.0.0** | 基礎設施與雙容器執行環境 | 固定帳號 `dev`（UID `1000`，`/home/dev`）；B3 + NAS 七重掛載；雙 Helm Chart（`robot-platform` + `robot-workspace`）；Air-Gap `robot-registries-conf`；`mig-podman build` 自動 `--network=host`；FastDDS `127.0.0.1` UDPv4 profile；`render-fleet.sh` / `verify-deploy.sh` |
-| **`robot-skill`** | **v3.3.0** | 技能規範與嚴格驗證閘門 | `validate_isaac_ros.py --strict`；零硬編碼 `/home/<user>` 檢查；B3 + NAS 與 Air-Gap 技能流程同步 |
-| **`robot-curobo`** | **v1.2.0** | cuRobo v2 容器與運動規劃 | 持久化 NAS JIT 快取（`~/.local/curobo_cache/{warp,curobo}`）與 ephemeral 偵測；outer↔inner FastDDS SHM 邊界隔離；Air-Gap `Dockerfile.curobo`（`BASE_IMAGE` / `PIP_INDEX_URL`）；`PYTORCH_ALLOC_CONF` 替換；`curobo_planner_server.py` 持久化服務 |
+| **`robot-infra`** | **v3.0.0** | 基礎設施與雙容器執行環境 | 固定帳號 `dev`（UID `1000`，`/home/dev`）；B3 + NAS 七重掛載（Podman 儲存雙模式：預設 `robot-local-path` 本機 NVMe PVC `60Gi` / 選配傳統 `emptyDir`，嚴禁 NFS）；雙 Helm Chart（`robot-platform` + `robot-workspace`）；`doc/from-zero-deployment-guide.md`；WebRTC `SELKIES_WEBRTC_PUBLIC_IP` (`status.hostIP`)；DCGM `DCGM_FI_DEV_*` 指標對齊；Air-Gap `robot-registries-conf`；`mig-podman build` 自動 `--network=host`；FastDDS `127.0.0.1` UDPv4 profile；`render-fleet.sh` / `verify-deploy.sh` |
+| **`robot-skill`** | **v3.3.0** | 技能規範與嚴格驗證閘門 | `validate_isaac_ros.py --strict`；`env_preflight.py` 雙模式 `containers` 掛載偵測（`local-pvc` / `emptyDir` / 攔截 NFS）；零硬編碼 `/home/<user>` 檢查；完整 Air-Gap 映像清單與技能流程同步 |
+| **`robot-curobo`** | **v1.2.0** | cuRobo v2 容器與運動規劃 | 支援預設 `robot-local-path` PVC 模式（同節點重啟保留 `localhost/robot-curobo:v2-jazzy`）與 `emptyDir` 備援；持久化 NAS JIT 快取（`~/.local/curobo_cache/{warp,curobo}`，因 `~/.cache` 仍為 `10Gi` 暫存 `emptyDir`）與 ephemeral 偵測；outer↔inner FastDDS SHM 邊界隔離；Air-Gap `Dockerfile.curobo`（`BASE_IMAGE` / `PIP_INDEX_URL`）；`PYTORCH_ALLOC_CONF` 替換；`curobo_planner_server.py` 持久化服務 |
 
 ---
 
@@ -104,12 +104,16 @@
 2. **Outer ↔ Inner FastDDS SHM 邊界強制防護**：
    - `ROS_FASTDDS_PROFILE=shm`（`/etc/ros/fastdds-shm.xml`）僅適用於 **outer 同 Pod** 節點間高頻傳輸；**outer ↔ inner `mig-podman` 必須強制維持 `/etc/ros/fastdds-localhost.xml`（`127.0.0.1` UDPv4-only，無 SHM）**，除非顯式啟用 `MIG_PODMAN_SHARE_IPC=1`。
    - `curobo_podman_ctl.py` 與 `run_e2e_curobo.sh` 會自動過濾外層 SHM profile 並同時匯出 `FASTRTPS_DEFAULT_PROFILES_FILE` 與 `FASTDDS_DEFAULT_PROFILES_FILE`，避免外層設定誤洩漏至內層容器；`curobo_podman_preflight.py` 亦新增 `outer_fastdds_shm_active` 告警。
-3. **B3 `emptyDir` Native `overlay` 與唯讀 ROX 掛載檢查**：
-   - `robot-infra` v3.0 於 `~/.local/share/containers` 掛載 `60Gi` 節點本機 `emptyDir`（搭配 `config/storage.conf` 啟用 native `overlay`），並以唯讀 ROX 掛載 `/opt/isaac-assets`、`/opt/robot-skills` 與選用的 `/opt/isaac-sim`。
-   - `curobo_podman_preflight.py` 完整探測 `isaac_sim_ro_dir`、`isaac_assets_ro_dir`、`robot_skills_ro_dir`、`isaac_kit_portable_root_writable`、`podman_storage_dir` 與 `/etc/containers/registries.conf`（`robot-registries-conf` Air-Gap ConfigMap）。
-4. **Air-Gap 建置參數與 Multi-Arch Entrypoint**：
-   - `docker/Dockerfile.curobo` 支援 `BASE_IMAGE`、`CUROBO_PIP_SPEC`、`PIP_INDEX_URL` 與 `PIP_TRUSTED_HOST` 建置參數（搭配 `curobo_podman_ctl.py build --base-image`）並合併 APT 安裝層，純內網無 HTTPS 環境亦可直接指向內部 Registry（如 `registry.internal:5000`）。
+3. **雙模式本機 `overlay` 容器儲存（`robot-local-path` NVMe PVC 預設 / `emptyDir` 備援）與唯讀 ROX 掛載檢查**：
+   - `robot-infra` v3.0 於 `~/.local/share/containers`（`60Gi`，搭配 `config/storage.conf` 啟用 native `overlay`）提供雙模式本機儲存（**嚴禁 NFS**）：
+     - **預設 `robot-local-path` 本機 NVMe PVC 模式**（`WaitForFirstConsumer`、`Retain`、`/var/lib/robot-local-path` 本機 `ext4`/`xfs`，由 GPU 節點隔離的 `rancher/local-path-provisioner:v0.0.39` + `busybox:1.38-musl` 管理）：租戶建置或拉取的 `localhost/robot-curobo:v2-jazzy` 在**同 GPU 節點 Pod 重啟或升級後完整保留**，免重拉或重建映像。
+     - **選配傳統 B3 `emptyDir` 模式**（`--containers-mode emptyDir`，無需 `local-path-provisioner` 與 `busybox`）：Pod 重啟即清空容器層，須推送至內部 Registry（`registry.internal:5000/robot-curobo:v2-jazzy`）或透過 `mig-podman load` 重新載入。
+   - **注意**：即使採用預設 `robot-local-path` PVC 模式，`~/.cache`（`10Gi`）與 `/tmp`（`8Gi`）**仍為暫存 `emptyDir`**（預設 PVC 模式下 `RobotTenantEmptyDirUsageHigh` 警戒基準為 `18Gi`，`emptyDir` 模式為 `78Gi`），因此將 Warp / cuRobo JIT 快取存放於持久化 NAS `~/.local/curobo_cache/{warp,curobo}` 仍是最佳實踐。
+   - 同時以唯讀 ROX 掛載 `/opt/isaac-assets`、`/opt/robot-skills` 與選用的 `/opt/isaac-sim`。`curobo_podman_preflight.py` 完整探測 `isaac_sim_ro_dir`、`isaac_assets_ro_dir`、`robot_skills_ro_dir`、`isaac_kit_portable_root_writable`、`podman_storage_dir` 與 `/etc/containers/registries.conf`（`robot-registries-conf` Air-Gap ConfigMap）。
+4. **Air-Gap 建置參數、Multi-Arch Entrypoint 與映像分層對齊**：
+   - `docker/Dockerfile.curobo` 支援 `BASE_IMAGE`（預設 `ros:jazzy-ros-base` / 內網鏡像 `registry.internal:5000/library/ros:jazzy-ros-base`）、`CUROBO_PIP_SPEC`、`PIP_INDEX_URL` 與 `PIP_TRUSTED_HOST` 建置參數（搭配 `curobo_podman_ctl.py build --base-image`）並合併 APT 安裝層，純內網無 HTTPS 環境亦可直接指向內部 Registry（如 `registry.internal:5000`）。
+   - 明確區分**內層執行映像**（`localhost/robot-curobo:v2-jazzy` / `registry.internal:5000/robot-curobo:v2-jazzy`）與**離線技能套件包**（`fritingo/robot-curobo:v1.2.0`，基底 `busybox:1.38-musl`，僅供管理者一次性解壓至 `/opt/robot-skills` ROX PVC，非 cuRobo 執行映像）；完整 Air-Gap 映像清單見 `robot-infra/doc/from-zero-deployment-guide.md`。
    - `docker/entrypoint_curobo.sh` 透過 `dpkg-architecture -qDEB_HOST_MULTIARCH`（fallback `uname -m`）動態設定 `TRITON_LIBCUDA_PATH` 與 `LD_LIBRARY_PATH`，並於 `/etc/ros/fastdds-localhost.xml` 存在時自動補齊 FastDDS 預設環境變數。
 5. **Isaac Sim 6.2 可寫路徑與 `mountTun: false` 網路規範**：
    - 支援 `ISAAC_CACHE_ROOT`、`ISAAC_KIT_PORTABLE_ROOT` 與 `ISAAC_XDG_ROOT` 環境變數覆寫，確保唯讀 `:ro` PVC 下可獨立導向可寫快取。
-   - 在預設 `mountTun: false`（無 `/dev/net/tun`）環境中，rootless `docker compose` 應使用 `network_mode: host`，且定期執行 `podman-prune-safe` 避免 `60Gi` `emptyDir` 觸發驅逐。
+   - 在預設 `mountTun: false`（無 `/dev/net/tun`）環境中，rootless `docker compose` 應使用 `network_mode: host`，且定期執行 `podman-prune-safe` 避免 `60Gi` 容器儲存配額（`robot-local-path` PVC 或 `emptyDir`）滿載。
