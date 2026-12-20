@@ -63,7 +63,7 @@ In `robot-infra` Pods without `/etc/subuid` delegation, rootless Podman runs in 
 ## 6. Persistent vs. Ephemeral Warp/cuRobo JIT Cache & Air-Gap Docker Images Breakdown
 - **Persistent NAS (Default)**: `~/.local/curobo_cache/{warp,curobo}` survives Pod recreation and rescheduling even though `~/.cache` (`10Gi` `emptyDir`) is always wiped, avoiding 30–90 s cold Warp/CUDA JIT recompiles (keep total `$HOME` usage below the `40Gi` / 85% alert threshold).
 - **Ephemeral Local Opt-In**: Set `CUROBO_CACHE_MODE=ephemeral` (or `WARP_CACHE_DIR=$HOME/.cache/warp` + `CUROBO_CACHE_DIR=$HOME/.cache/curobo`) for faster node-local I/O when Pod restarts are rare.
-- **Air-Gap Docker Images Breakdown** (see `robot-infra/doc/from-zero-deployment-guide.md`):
+- **Air-Gap Docker Images Breakdown** (see `robot-infra/doc/01-production-deploy.md`):
   - **Core Workspace**: `registry.internal:5000/robot-infra/workspace:3.0.0` (always required; Docker Hub `fritingo/robot-infra:v3.0.0`).
   - **`robot-local-path` PVC Mode ONLY** (**NOT needed** in `--containers-mode emptyDir`): `registry.internal:5000/rancher/local-path-provisioner:v0.0.39` + `registry.internal:5000/library/busybox:1.38-musl`.
   - **Inner cuRobo Runtime Image** (built from `docker/Dockerfile.curobo` on `BASE_IMAGE=ros:jazzy-ros-base` / `registry.internal:5000/library/ros:jazzy-ros-base`): `localhost/robot-curobo:v2-jazzy` / `registry.internal:5000/robot-curobo:v2-jazzy`.
