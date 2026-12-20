@@ -10,7 +10,7 @@ NVIDIA cuRobo v2 GPU-accelerated motion planning inside **rootless Podman (`mig-
 | **`robot-skill`** | **v3.3.0** | Offline Skill Bundle (`busybox:1.38-musl`): `fritingo/robot-skill:v3`, `:v3.3.0`, `:latest` | `robot-infra` plugin (`3.3.0`), `validate_isaac_ros.py --strict`, dual-mode Podman storage preflight & Air-Gap workflows |
 | **`robot-curobo`** | **v1.2.0** | Offline Skill Bundle (`busybox:1.38-musl`, NOT runtime): `fritingo/robot-curobo:v1`, `:v1.2.0`, `:latest`<br>Inner Runtime Image (`Dockerfile.curobo`, base `ros:jazzy-ros-base`): `localhost/robot-curobo:v2-jazzy` (`registry.internal:5000/robot-curobo:v2-jazzy`) | `robot-curobo` plugin (`1.2.0`), image persists across Pod restarts in default `robot-local-path` PVC mode, persistent NAS JIT cache (`~/.local/curobo_cache/{warp,curobo}` since `~/.cache` remains ephemeral `10Gi` `emptyDir`), FastDDS SHM boundary guard |
 
-> See `robot-infra/doc/from-zero-deployment-guide.md` for the complete 4-tier Air-Gap Docker Images inventory (including optional smoke images `ubuntu:24.04`, `busybox:1.38-musl`, `ros:jazzy-ros-base` and build-time bases `node:22-slim`, `golang:1.26.12-bookworm`, `ubuntu:24.04`, `busybox:1.38-musl`).
+> See `robot-infra/doc/from-zero-deployment-guide.md` for the complete Air-Gap Docker Images inventory (including optional `rdp-router:3.0.0` / `fritingo/robot-infra:rdp-router-3.0.0` single-entrypoint RDP proxy, smoke images `ubuntu:24.04`, `busybox:1.38-musl`, `ros:jazzy-ros-base`, and build-time bases `node:22-slim`, `golang:1.26.12-bookworm`, `ubuntu:24.04`, `busybox:1.38-musl`).
 
 ## Structure
 - `plugins/robot-curobo/` — Antigravity plugin (`robot-curobo` v1.2.0), rules (`rules/AGENTS.md`), and `curobo-podman-motion` skill.
