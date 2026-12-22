@@ -67,7 +67,7 @@ In `robot-infra` Pods without `/etc/subuid` delegation, rootless Podman runs in 
   - **Core Workspace**: `registry.internal:5000/robot-infra/workspace:3.0.0` (always required; Docker Hub `fritingo/robot-infra:v3.0.0`).
   - **`robot-local-path` PVC Mode ONLY** (**NOT needed** in `--containers-mode emptyDir`): `registry.internal:5000/rancher/local-path-provisioner:v0.0.39` + `registry.internal:5000/library/busybox:1.38-musl`.
   - **Inner cuRobo Runtime Image** (built from `docker/Dockerfile.curobo` on `BASE_IMAGE=ros:jazzy-ros-base` / `registry.internal:5000/library/ros:jazzy-ros-base`): `localhost/robot-curobo:v2-jazzy` / `registry.internal:5000/robot-curobo:v2-jazzy`.
-  - **Offline Skill Bundle (NOT a runtime image)**: `fritingo/robot-curobo:v1.2.0` (`:v1`, `:latest`, base `busybox:1.38-musl`) — extracted once onto `/opt/robot-skills` ROX PVC alongside `fritingo/robot-skill:v3.3.0`.
+  - **Offline Skill Bundle (NOT a runtime image)**: `fritingo/robot-curobo:v1.2.0` (`:v1`, `:latest`, base `busybox:1.38-musl`) — extracted once onto `/opt/robot-skills` ROX PVC alongside `fritingo/robot-skill:v3.7.0`.
 - **Air-Gap Transfer**:
   - Export: `mig-podman save -o robot-curobo-v2-jazzy.tar localhost/robot-curobo:v2-jazzy`
   - Import: `mig-podman load -i robot-curobo-v2-jazzy.tar`

@@ -72,7 +72,7 @@
 | 倉庫 | 版本 | 職責層級 | 關鍵修正項目 |
 | :--- | :---: | :--- | :--- |
 | **`robot-infra`** | **v3.0.0** | 基礎設施與雙容器執行環境 | 固定帳號 `dev`（UID `1000`，`/home/dev`）；B3 + NAS 七重掛載（Podman 儲存雙模式：預設 `robot-local-path` 本機 NVMe PVC `60Gi` / 選配傳統 `emptyDir`，嚴禁 NFS）；雙 Helm Chart（`robot-platform` + `robot-workspace`）；`doc/01-production-deploy.md`；WebRTC `SELKIES_WEBRTC_PUBLIC_IP` (`status.hostIP`)；DCGM `DCGM_FI_DEV_*` 指標對齊；Air-Gap `robot-registries-conf`；`mig-podman build` 自動 `--network=host`；FastDDS `127.0.0.1` UDPv4 profile；`render-fleet.sh` / `verify-deploy.sh` |
-| **`robot-skill`** | **v3.3.0** | 技能規範與嚴格驗證閘門 | `validate_isaac_ros.py --strict`；`env_preflight.py` 雙模式 `containers` 掛載偵測（`local-pvc` / `emptyDir` / 攔截 NFS）；零硬編碼 `/home/<user>` 檢查；完整 Air-Gap 映像清單與技能流程同步 |
+| **`robot-skill`** | **v3.7.0** | 技能規範與嚴格驗證閘門 | `validate_isaac_ros.py --strict`；`env_preflight.py` 雙模式 `containers` 掛載偵測（`local-pvc` / `emptyDir` / 攔截 NFS）；零硬編碼 `/home/<user>` 檢查；完整 Air-Gap 映像清單與技能流程同步 |
 | **`robot-curobo`** | **v1.2.0** | cuRobo v2 容器與運動規劃 | 支援預設 `robot-local-path` PVC 模式（同節點重啟保留 `localhost/robot-curobo:v2-jazzy`）與 `emptyDir` 備援；持久化 NAS JIT 快取（`~/.local/curobo_cache/{warp,curobo}`，因 `~/.cache` 仍為 `10Gi` 暫存 `emptyDir`）與 ephemeral 偵測；outer↔inner FastDDS SHM 邊界隔離；Air-Gap `Dockerfile.curobo`（`BASE_IMAGE` / `PIP_INDEX_URL`）；`PYTORCH_ALLOC_CONF` 替換；`curobo_planner_server.py` 持久化服務 |
 
 ---
